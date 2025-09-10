@@ -1,6 +1,5 @@
 'use client';
 
-
 import React, { useMemo, useState, useEffect } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -24,6 +23,10 @@ function clamp(n: number, min: number, max: number) { return Math.max(min, Math.
 type PlanBlock = { id: string; startAge: number; endAge: number; monthly: number };
 type Withdrawal = { id: string; age: number; amount: number; label: string };
 type RecurringWithdrawal = { id: string; startAge: number; endAge: number; amountPerMonth: number; label: string };
+
+// Lightweight helper types for Recharts payloads (defined early so they're available everywhere)
+type ChartPointPayload = { [key: string]: unknown; market?: number; savings?: number; withdrawAmount?: number; withdrawLabel?: string };
+
 
 // ========= Plan helpers =========
 function makeDefaultPlan(startAge: number, horizonYears: number, baseMonthly = 3000): PlanBlock[] {
@@ -232,11 +235,11 @@ export default function InvestmentGrowthSimulator() {
   }
 
   function addWithdrawal() { setWithdrawals(ws => [...ws, { id: Math.random().toString(36).slice(2), age: startAge, amount: 50000, label: "" }]); }
-  function updateWithdrawal(id: string, field: keyof Withdrawal, value: string | number) { setWithdrawals(ws => ws.map(w => w.id === id ? { ...w, [field]: value as any } : w)); }
+  function updateWithdrawal<K extends keyof Withdrawal>(id: string, field: K, value: Withdrawal[K]) { setWithdrawals(ws => ws.map(w => w.id === id ? ({ ...w, [field]: value } as Withdrawal) : w)); }
   function removeWithdrawal(id: string) { setWithdrawals(ws => ws.filter(w => w.id !== id)); }
 
   function addRecurring() { setRecurrings(rs => [...rs, { id: Math.random().toString(36).slice(2), startAge, endAge: startAge + 2, amountPerMonth: 3000, label: "" }]); }
-  function updateRecurring(id: string, field: keyof RecurringWithdrawal, value: string | number) { setRecurrings(rs => rs.map(r => r.id === id ? { ...r, [field]: value as any } : r)); }
+  function updateRecurring<K extends keyof RecurringWithdrawal>(id: string, field: K, value: RecurringWithdrawal[K]) { setRecurrings(rs => rs.map(r => r.id === id ? ({ ...r, [field]: value } as RecurringWithdrawal) : r)); }
   function removeRecurring(id: string) { setRecurrings(rs => rs.filter(r => r.id !== id)); }
 
   // Simulation
@@ -256,28 +259,51 @@ export default function InvestmentGrowthSimulator() {
     const arr: number[] = []; for (let a = start; a <= end; a += step) arr.push(a); if (arr[arr.length - 1] !== end) arr.push(end); return arr;
   }, [startAge, horizonYears]);
 
-  // Custom dots + tooltip
-  const WithdrawDot = (props: any) => {
-    const { cx, cy, payload } = props; const amount = payload?.withdrawAmount || 0; if (!amount) return null;
+      // Custom dots + tooltip (no `any`, use Record<string, unknown> and runtime checks)
+  const WithdrawDot = (props: { cx?: number; cy?: number; payload?: Record<string, unknown> }) => {
+    const { cx, cy, payload } = props;
+    if (!payload) return null;
+    const pRec = payload as Record<string, unknown>;
+    const withdrawAmt = typeof pRec['withdrawAmount'] === 'number' ? (pRec['withdrawAmount'] as number) : 0;
+    if (!withdrawAmt) return null;
     return <circle cx={cx} cy={cy} r={4} fill="#ef4444" stroke="#fff" strokeWidth={1} />;
   };
-  const WithdrawActiveDot = (props: any) => {
-    const { cx, cy, payload } = props; const amount = payload?.withdrawAmount || 0; if (!amount) return null;
-    return (<g><circle cx={cx} cy={cy} r={5} fill="#ef4444" /><circle cx={cx} cy={cy} r={7} fill="none" stroke="#ef4444" strokeWidth={2} opacity={0.5} /></g>);
+
+  const WithdrawActiveDot = (props: { cx?: number; cy?: number; payload?: Record<string, unknown> }) => {
+    const { cx, cy, payload } = props;
+    if (!payload) return null;
+    const pRec = payload as Record<string, unknown>;
+    const withdrawAmt = typeof pRec['withdrawAmount'] === 'number' ? (pRec['withdrawAmount'] as number) : 0;
+    if (!withdrawAmt) return null;
+    return (
+      <g>
+        <circle cx={cx} cy={cy} r={5} fill="#ef4444" />
+        <circle cx={cx} cy={cy} r={7} fill="none" stroke="#ef4444" strokeWidth={2} opacity={0.5} />
+      </g>
+    );
   };
-  const WealthTooltip = ({ active, payload, label }: any) => {
+
+  const WealthTooltip = ({ active, payload, label }: { active?: boolean; payload?: Array<{ dataKey?: string; payload?: Record<string, unknown> }>; label?: string | number }) => {
     if (!active || !payload || !payload.length) return null;
-    const p = payload.find((it: any) => it.dataKey === 'market')?.payload || payload[0].payload;
-    const age = Math.round(Number(label));
+    const found = payload.find((it) => it.dataKey === 'market');
+    const p = (found && found.payload) ?? (payload[0] && payload[0].payload) ?? {};
+    const pRec = p as Record<string, unknown>;
+    const marketVal = typeof pRec['market'] === 'number' ? (pRec['market'] as number) : 0;
+    const savingsVal = typeof pRec['savings'] === 'number' ? (pRec['savings'] as number) : 0;
+    const withdrawAmt = typeof pRec['withdrawAmount'] === 'number' ? (pRec['withdrawAmount'] as number) : 0;
+    const withdrawLabel = typeof pRec['withdrawLabel'] === 'string' ? (pRec['withdrawLabel'] as string) : '';
+
     return (
       <div className="bg-white/95 border rounded-md shadow-sm p-2 text-sm">
-        <div className="font-medium">Ålder: {age}</div>
-        <div>Börs: {formatCurrencySEK(p.market)}</div>
-        <div>Sparkonto: {formatCurrencySEK(p.savings)}</div>
-        {p.withdrawAmount ? (<div className="mt-1 text-red-600">Uttag: {formatCurrencySEK(p.withdrawAmount)}{p.withdrawLabel ? ` (${p.withdrawLabel})` : ''}</div>) : null}
+        <div className="font-medium">Ålder: {Math.round(Number(label))}</div>
+        <div>Börs: {formatCurrencySEK(marketVal)}</div>
+        <div>Sparkonto: {formatCurrencySEK(savingsVal)}</div>
+        {withdrawAmt ? (<div className="mt-1 text-red-600">Uttag: {formatCurrencySEK(withdrawAmt)}{withdrawLabel ? ` (${withdrawLabel})` : ''}</div>) : null}
       </div>
     );
   };
+
+
 
   function downloadCSV() {
     const header = [
@@ -421,14 +447,14 @@ export default function InvestmentGrowthSimulator() {
 
           <TabsContent value="income">
             <Card className="shadow-sm">
-              <CardHeader><CardTitle>Uträknad "månadslön" vid {(withdrawalRatePct).toFixed(1)} % uttag</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Uträknad &quot;månadslön&quot; vid {(withdrawalRatePct).toFixed(1)} % uttag</CardTitle></CardHeader>
               <CardContent style={{ height: 440 }}>
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={withdrawalTable} margin={{ top: 10, right: 20, bottom: 10, left: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" />
                     <XAxis dataKey="age" tick={{ fontSize: 12 }} />
                     <YAxis tickFormatter={(v) => formatCurrencySEK(v)} width={90} />
-                    <Tooltip formatter={(value: any, name: any) => [formatCurrencySEK(Number(value)), name === 'marketMonthly' ? 'Börs' : 'Sparkonto']} labelFormatter={(l: any) => `Ålder: ${l}`} />
+                    <Tooltip formatter={(value: number | string, name: string) => [formatCurrencySEK(Number(value)), name === 'marketMonthly' ? 'Börs' : 'Sparkonto']} labelFormatter={(l: unknown) => `Ålder: ${l}`} />
                     <Legend formatter={(v) => v === 'marketMonthly' ? 'Börs' : 'Sparkonto'} />
                     <Bar dataKey="marketMonthly">
                       {withdrawalTable.map((r, i) => (<Cell key={`mm-${i}`} fill={r.marketMonthly >= goalMonthlyIncome ? '#10b981' : undefined} />))}
@@ -537,7 +563,8 @@ if (typeof process !== 'undefined' && process.env && process.env.NODE_ENV !== 'p
     const idx = Math.round((31 - 30) * 12);
     console.assert(Math.abs((wSim.series[idx]?.withdrawAmount || 0) - 50000) < 1e-6, 'one-off withdrawal amount attached to the correct month');
   } catch (e) {
-    // eslint-disable-next-line no-console
+    
     console.warn('Self-tests failed', e);
   }
 }
+
